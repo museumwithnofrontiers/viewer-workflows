@@ -127,9 +127,13 @@ its own branch, `chore/propagate-platform-packages-scripts-search`. With
 `--repo`, name it as `owner/name:dir`.
 
 The commit identity comes from `GIT_AUTHOR_*`/`GIT_COMMITTER_*` if you pass
-them (`-e GIT_AUTHOR_NAME=…` and so on), otherwise from the container's git
-config, otherwise it is derived from the `gh` login. Pass them when the
-propagation commits should carry the same identity as your other commits.
+them (`-e GIT_AUTHOR_NAME=…` and so on), otherwise from the container's global
+git config, otherwise it is derived from the `gh` login. A `user.name` set only
+in the mounted checkout's own `.git/config` does not count: the commits are made
+in fresh clones, which never see it. Pass the variables when the commits should
+carry the same identity as your other commits. `sweep.mjs` and `new-website.mjs`
+resolve it the same way, through the same helper (`establishGitIdentity()` in
+`tools/gh-lib.mjs`).
 
 ### Step 3, by hand
 

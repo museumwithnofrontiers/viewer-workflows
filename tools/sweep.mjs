@@ -56,10 +56,9 @@ import { pathToFileURL } from 'node:url'
 import {
   discoverWebsites,
   ensureGhAuth,
+  establishGitIdentity,
   gh,
-  gitIdentityArgs,
-  hasLocalGitIdentity,
-  resolveGitIdentity,
+  reportPendingAndFailed,
   resolveOwner,
   run,
 } from './gh-lib.mjs'
@@ -202,7 +201,7 @@ if (isMain) {
   console.log('Checking gh authentication')
   ensureGhAuth()
   const user = JSON.parse(gh(['api', 'user']))
-  const identityArgs = gitIdentityArgs(resolveGitIdentity(user, process.env, hasLocalGitIdentity()))
+  const identityArgs = establishGitIdentity(user)
 
   const sites = selectSites(discoverWebsites(resolveOwner(options.owner)), families, options.repos)
   console.log(`\n${change.title}\n${sites.length} website(s)${families.length ? ` from ${families.join(', ')}` : ''}${options.dryRun ? ' (dry run)' : ''}`)
@@ -217,5 +216,5 @@ if (isMain) {
   const count = (status) => results.filter((r) => r.status === status).length
   console.log(`\n${count('opened')} opened, ${count('would-change') + count('verified')} would change, ` +
     `${count('current')} current, ${count('skipped')} skipped, ${count('pending')} pending, ${count('failed')} failed`)
-  if (count('failed')) process.exit(1)
+  reportPendingAndFailed(results)
 }

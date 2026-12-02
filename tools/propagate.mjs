@@ -74,10 +74,9 @@ import {
   SITE_TEMPLATES,
   discoverWebsites,
   ensureGhAuth,
+  establishGitIdentity,
   gh,
-  gitIdentityArgs,
-  hasLocalGitIdentity,
-  resolveGitIdentity,
+  reportPendingAndFailed,
   resolveOwner,
   run,
 } from './gh-lib.mjs'
@@ -385,13 +384,7 @@ if (isMain) {
   // resolveGitIdentity(). Site discovery does NOT use this: see resolveOwner(), which
   // deliberately never derives the estate's owner from whoever is authenticated.
   const user = JSON.parse(gh(['api', 'user']))
-
-  console.log('Resolving a git commit identity')
-  const identity = resolveGitIdentity(user, process.env, hasLocalGitIdentity())
-  console.log(identity
-    ? `  none found; committing as ${identity.name} <${identity.email}>`
-    : '  using the existing git identity')
-  const identityArgs = gitIdentityArgs(identity)
+  const identityArgs = establishGitIdentity(user)
 
   console.log('Verifying the registry serves the expected versions')
   verifyPublished(expect)
@@ -413,17 +406,5 @@ if (isMain) {
   console.log(`\n${results.filter((r) => r.status === 'opened').length} opened, ` +
     `${results.filter((r) => r.status === 'current').length} already current, ` +
     `${pending.length} pending, ${failed.length} failed`)
-
-  // Not a failure of this run: the site is waiting on a person to merge or
-  // close the earlier pull request, and that decision is not the tool's.
-  if (pending.length) {
-    console.log('\nPending (merge or close the earlier pull request, then rerun with --repo):')
-    for (const p of pending) console.log(`  ${p.repo}: ${p.detail}`)
-  }
-
-  if (failed.length) {
-    console.log('\nFailed:')
-    for (const f of failed) console.log(`  ${f.repo}: ${f.detail}`)
-    process.exit(1)
-  }
+  reportPendingAndFailed(results)
 }
