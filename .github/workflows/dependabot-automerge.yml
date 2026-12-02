@@ -1,7 +1,15 @@
 name: Dependabot auto-merge
 
 on:
-  workflow_call: {}
+  workflow_call:
+    outputs:
+      enabled:
+        description: >-
+          'true' when auto-merge was enabled on this pull request. The merge is
+          then made with the workflow token, which starts no workflow, so a
+          website's Deploy never runs for it: a website passes this to
+          website-text-deploy.yml, which starts its deploy once the merge lands.
+        value: ${{ jobs.automerge.outputs.enabled }}
 
 permissions:
   contents: write
@@ -12,6 +20,8 @@ jobs:
     name: Auto-merge safe updates
     runs-on: ubuntu-latest
     if: github.actor == 'dependabot[bot]'
+    outputs:
+      enabled: ${{ steps.merge.outcome == 'success' }}
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
@@ -38,6 +48,7 @@ jobs:
       # operator running tools/propagate.mjs, which only opens a pull request
       # once a release is actually meant to reach sites. See MAINTENANCE.md.
       - name: Enable auto-merge
+        id: merge
         if: >-
           (
             contains(steps.metadata.outputs.dependency-names, 'viewer-workflows') &&

@@ -1,16 +1,20 @@
-name: Deploy after a text-only merge
+name: Deploy after a merge made by the workflow token
 
-# locale-validate.yml merges a green text-only pull request itself, with the
-# workflow token. GitHub starts no workflow for a push made with that token,
-# so the merge never reaches the website's Deploy: the texts land on `main`
-# and stay unpublished until the next ordinary merge. workflow_dispatch is the
-# one event that token may start, so this job waits for that merge and then
-# starts the caller's deploy workflow by hand.
+# Two workflows here merge a pull request with the workflow token:
+# locale-validate.yml merges a green text-only pull request itself, and
+# dependabot-automerge.yml enables auto-merge on a safe Dependabot bump.
+# GitHub starts no workflow for a push made with that token, so neither merge
+# reaches the website's Deploy: the change lands on `main` and stays
+# unpublished until the next ordinary merge. workflow_dispatch is the one
+# event that token may start, so this job waits for that merge and then
+# starts the caller's deploy workflow by hand. (The file keeps its first
+# name, website-text-deploy.yml, so the callers' references stay valid.)
 #
-# It is a job of its own, never part of `locales / Validate locale files`:
-# that check is required, so waiting for the merge inside it would wait for
-# itself. The caller runs it after the `locales` job, only for a text-only pull
-# request, grants it `actions: write`, and gives its deploy workflow a
+# It is a job of its own, never part of the job that merges: a required check
+# that waited for the merge would wait for itself. The caller runs it after
+# that job, only when it merged or enabled auto-merge (`locales_only` from
+# locale-validate.yml in ci.yml, `enabled` from dependabot-automerge.yml in
+# automerge.yml), grants it `actions: write`, and gives its deploy workflow a
 # `workflow_dispatch` trigger. A website that does not call it keeps working as
 # before.
 
@@ -36,6 +40,11 @@ jobs:
   deploy:
     name: Deploy after the merge
     runs-on: ubuntu-latest
+    # Every push to the pull request (Dependabot rebasing it, say) re-runs the
+    # caller; the merge needs one deploy, so only the latest wait is kept.
+    concurrency:
+      group: deploy-after-merge-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - name: Wait for the merge, then start the deploy
         env:
@@ -62,4 +71,4 @@ jobs:
             esac
             sleep 20
           done
-          echo "::warning::Not merged within ${TIMEOUT_MINUTES} minutes: no deploy started. The next merge on $BRANCH deploys these texts."
+          echo "::warning::Not merged within ${TIMEOUT_MINUTES} minutes: no deploy started. The next merge on $BRANCH deploys this change."
