@@ -114,11 +114,9 @@ import { pathToFileURL } from 'node:url'
 import {
   SCOPE,
   ensureGhAuth,
+  establishGitIdentity,
   gh,
-  gitIdentityArgs,
-  hasLocalGitIdentity,
   isSiteTemplate,
-  resolveGitIdentity,
   resolveOwner,
   run,
 } from './gh-lib.mjs'
@@ -1017,8 +1015,7 @@ if (isMain) {
   let identityArgs = []
   if (!opts.settingsOnly && !opts.dryRun) {
     const user = JSON.parse(gh(['api', 'user']))
-    const identity = resolveGitIdentity(user, process.env, hasLocalGitIdentity())
-    identityArgs = gitIdentityArgs(identity)
+    identityArgs = establishGitIdentity(user)
   }
   const content = scaffoldContent(fullName, opts, identityArgs)
 

@@ -34,6 +34,7 @@ import {
 import {
   SCOPE,
   gitIdentityArgs,
+  hasLocalGitIdentity,
   ownerFromRemoteUrl,
   resolveGitIdentity,
   resolveOwner,
@@ -117,7 +118,8 @@ test('expandPackageName leaves an already-scoped name untouched', () => {
 // from the GitHub user); none of it shells out to git or the network, by construction —
 // `hasLocalGitIdentity` (the one piece that does run `git config --get`) is deliberately
 // not exported so the git check itself stays untested here and the injected boolean stands
-// in for it.
+// in for it. The one exception is the test of where hasLocalGitIdentity() looks, below:
+// that is a question about git itself, answered against a throwaway repository.
 
 const GIT_IDENTITY_ENV = {
   GIT_AUTHOR_NAME: 'A',
@@ -146,6 +148,36 @@ test('resolveGitIdentity: a partial env (missing GIT_COMMITTER_EMAIL) does not c
 
 test('resolveGitIdentity: existing local git config wins over deriving one, when env is unset', () => {
   assert.equal(resolveGitIdentity(GH_USER, {}, true), null)
+})
+
+// Regression: the tools commit in fresh clones under tmpdir(), which never see the
+// repository-local config of the checkout they run from. Reading that config counted it
+// as an identity, none was derived, and every sweep.mjs commit failed in the container.
+test('hasLocalGitIdentity: a repository-local identity of the working directory does not count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'identity-'))
+  const globalConfig = join(dir, 'gitconfig')
+  writeFileSync(globalConfig, '')
+  const saved = { cwd: process.cwd(), global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM }
+  try {
+    process.env.GIT_CONFIG_GLOBAL = globalConfig
+    process.env.GIT_CONFIG_NOSYSTEM = '1'
+    const repo = join(dir, 'checkout')
+    execFileSync('git', ['init', '-q', repo])
+    execFileSync('git', ['config', 'user.name', 'Local'], { cwd: repo })
+    execFileSync('git', ['config', 'user.email', 'local@example.com'], { cwd: repo })
+    process.chdir(repo)
+    assert.equal(hasLocalGitIdentity(repo), true, 'the checkout itself has one')
+    assert.equal(hasLocalGitIdentity(), false, 'a fresh clone elsewhere does not')
+    writeFileSync(globalConfig, '[user]\n\tname = Global\n\temail = global@example.com\n')
+    assert.equal(hasLocalGitIdentity(), true, 'a global identity reaches every clone')
+  } finally {
+    process.chdir(saved.cwd)
+    for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_NOSYSTEM', saved.nosystem]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('resolveGitIdentity: derives login + id into the conventional GitHub no-reply address', () => {

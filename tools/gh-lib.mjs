@@ -15,6 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 
 export const SCOPE = '@museumwnf'
 
@@ -91,13 +92,18 @@ export function ensureGhAuth() {
  * developer machine, or a container someone configured ahead of time. Config only:
  * GIT_AUTHOR_NAME/EMAIL and GIT_COMMITTER_NAME/EMAIL are environment overrides that
  * `git config --get` does not see, which is why resolveGitIdentity() below checks them as
- * a separate, higher-precedence step rather than folding them in here. Deliberately not
- * exercised by a unit test — it shells out to `git config` for real — its callers take the
- * result as a plain boolean so the precedence logic they implement can be tested without it. */
-export function hasLocalGitIdentity() {
+ * a separate, higher-precedence step rather than folding them in here.
+ *
+ * Read from `cwd`, by default the system's temporary directory, outside any repository —
+ * never from the directory the tool runs in. The tools commit in fresh clones under
+ * tmpdir(), where only global and system config apply; the checkout of viewer-workflows
+ * they run from may carry a repository-local `user.name`/`user.email` that those clones
+ * never see. Reading it from there reported an identity, none was derived, and every
+ * sweep.mjs commit in the documented container failed with "Author identity unknown". */
+export function hasLocalGitIdentity(cwd = tmpdir()) {
   try {
-    run('git', ['config', '--get', 'user.name'])
-    run('git', ['config', '--get', 'user.email'])
+    run('git', ['config', '--get', 'user.name'], { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
+    run('git', ['config', '--get', 'user.email'], { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
     return true
   } catch {
     return false
@@ -150,6 +156,43 @@ export function resolveGitIdentity(user, env, hasLocalIdentity) {
  * not reconfigure the machine or container it happens to run in. */
 export function gitIdentityArgs(identity) {
   return identity ? ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`] : []
+}
+
+/**
+ * The one way every tool here establishes its commit identity, up front and reported:
+ * resolveGitIdentity() over the environment, the git config a fresh clone sees, and `user`
+ * (the `gh api user` response the caller already fetched), turned into the arguments for
+ * each `git commit`. Shared so no tool resolves it its own way.
+ */
+export function establishGitIdentity(user, env = process.env) {
+  console.log('Resolving a git commit identity')
+  const identity = resolveGitIdentity(user, env, hasLocalGitIdentity())
+  console.log(identity
+    ? `  none found; committing as ${identity.name} <${identity.email}>`
+    : '  using the existing git identity')
+  return gitIdentityArgs(identity)
+}
+
+// ── Reporting a run ──────────────────────────────────────────────────────
+
+/**
+ * The end of a run over the estate, the same for every tool: the targets still
+ * waiting on an earlier pull request, then the failures, each with its detail,
+ * and exit code 1 when anything failed. Pending is not a failure: the site waits
+ * on a person to merge or close the earlier pull request.
+ */
+export function reportPendingAndFailed(results) {
+  const pending = results.filter((r) => r.status === 'pending')
+  const failed = results.filter((r) => r.status === 'failed')
+  if (pending.length) {
+    console.log('\nPending (merge or close the earlier pull request, then rerun with --repo):')
+    for (const p of pending) console.log(`  ${p.repo}: ${p.detail}`)
+  }
+  if (failed.length) {
+    console.log('\nFailed:')
+    for (const f of failed) console.log(`  ${f.repo}: ${f.detail}`)
+    process.exit(1)
+  }
 }
 
 // ── Owner resolution ─────────────────────────────────────────────────────
