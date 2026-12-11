@@ -30,8 +30,14 @@ import {
   expandPackageName,
   scaffoldedOnly,
   scopedDeps,
+  MERGE_ON_GREEN,
+  familyOf,
+  mergesOnGreen,
+  parseArgs,
 } from './propagate.mjs'
 import {
+  GIT_IDENTITY_ENV as IDENTITY_VARIABLES,
+  SITE_TEMPLATES,
   SCOPE,
   gitIdentityArgs,
   hasLocalGitIdentity,
@@ -405,4 +411,37 @@ test('templateTargets names the six site templates of the estate', () => {
     'museumwithnofrontiers/baroqueart-minisite-template',
     'museumwithnofrontiers/sharinghistory-minisite-template',
   ])
+})
+// ── The propagation workflow (inventory-app M20 Story 4) ──────────────────
+
+test('every site family has a merge policy, and only the site families', () => {
+  assert.deepEqual(Object.keys(MERGE_ON_GREEN).sort(), [...SITE_TEMPLATES].sort())
+})
+
+test('mergesOnGreen follows the family policy, and --no-merge wins', () => {
+  const policy = { 'gallery-template': true, 'exhibition-template': false }
+  assert.equal(mergesOnGreen('gallery-template', true, policy), true)
+  assert.equal(mergesOnGreen('exhibition-template', true, policy), false)
+  assert.equal(mergesOnGreen('gallery-template', false, policy), false)
+  // A pin, or a fork named with --repo: as before families existed.
+  assert.equal(mergesOnGreen(null, true, policy), true)
+  assert.equal(mergesOnGreen('toString', true, policy), true)
+})
+
+test('familyOf names a template by itself and a site by its template', () => {
+  assert.equal(familyOf('museumwithnofrontiers/gallery-template'), 'gallery-template')
+  assert.equal(familyOf('museumwithnofrontiers/carpets', 'museumwithnofrontiers/gallery-template'), 'gallery-template')
+  assert.equal(familyOf('museumwithnofrontiers/carpets', ''), null)
+  assert.equal(familyOf('museumwithnofrontiers/carpets', 'someone/other-template'), null)
+})
+
+test('parseArgs reads --wait as seconds and refuses anything else', () => {
+  assert.equal(parseArgs(['--expect', 'viewer-core@5.0.0']).waitSeconds, 0)
+  assert.equal(parseArgs(['--expect', 'viewer-core@5.0.0', '--wait', '900']).waitSeconds, 900)
+  assert.throws(() => parseArgs(['--expect', 'viewer-core@5.0.0', '--wait', 'soon']), /--wait takes a number/)
+  assert.throws(() => parseArgs(['--expect', 'viewer-core@5.0.0', '--wait']), /--wait takes a number/)
+})
+
+test('the four identity variables are the ones git reads', () => {
+  assert.deepEqual([...IDENTITY_VARIABLES], ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'])
 })

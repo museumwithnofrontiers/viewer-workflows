@@ -13,9 +13,11 @@ installs them like any other public dependency — no `registry-url`, no
 authenticate. Publishing itself uses [trusted publishing](https://docs.npmjs.com/trusted-publishers/):
 `package-release.yml` exchanges a GitHub Actions OIDC token for a
 short-lived npm credential, so no npm token is stored anywhere either. The
-propagation tool uses the operator's own `gh` login, and developers who need
-to publish by hand authenticate from their own npmjs.com login (`npm login`)
-— none of that is a repository secret or a tracked file.
+propagation workflow mints a short-lived token from the propagation GitHub
+App, whose id and private key are organisation secrets; run by hand, the tool
+uses the operator's own `gh` login. Developers who need to publish by hand
+authenticate from their own npmjs.com login (`npm login`). No personal token
+is stored, and none of this is in a tracked file.
 
 **2. Published packages are `1.x` or higher.**
 Under `0.x`, `^0.2.0` admits only `0.2.y`, so a "minor" release falls outside
@@ -44,22 +46,55 @@ Identical for `viewer-core`, `viewer-layout`, `viewer-i18n` and every
 | | Step | Gate |
 |---|---|---|
 | 1 | Open a PR on the package repository | Its CI builds **every** website against the packed tarball. This is the only cross-site check that exists — nothing downstream repeats it. |
-| 2 | Merge, tag `vX.Y.Z`, publish the GitHub Release | `package-release.yml` publishes to npmjs via trusted publishing — see the README's [Publishing to npmjs](README.md#publishing-to-npmjs). Publishing the *Release* is the trigger; merging is not. |
-| 3 | **Propagate** | The one human decision: *when*. |
-| 4 | One PR per website, each running that site's own CI | Green merges itself. Red stops and waits for a person. |
+| 2 | Merge, then release `vX.Y.Z` | A shared package: "Run workflow" on its **Release** workflow with the version (or publish a GitHub Release by hand). A data package: merging its data-packages pull request. `package-release.yml` (data-packages: `release.yml`) publishes to npmjs via trusted publishing — see the README's [Publishing to npmjs](README.md#publishing-to-npmjs). |
+| 3 | **Propagate** | Starts by itself once the release has published: the release workflow calls `propagate.yml`. Run it by hand ("Run workflow" on **Propagate**) to propagate again or to choose the moment. |
+| 4 | One PR per website, each running that site's own CI | Green merges itself, in every family whose `MERGE_ON_GREEN` is `true`. Red stops and waits for a person. |
 | 5 | Merge deploys the site | |
 
 Step 4 merging on green is safe *because* step 1 already built that exact
 tarball against every site: a green site PR carries no new information. The
-operator controls **when** propagation happens; CI controls **whether** it
+release decides **when** propagation happens; CI decides **whether** it
 lands.
 
-**Propagate in batches.** Release as often as the work needs; propagate about
-once a day, with one `--expect` per package released since the last run.
-Every propagation opens a pull request, a CI run and a deploy on each of the
-85 sites, so one run that carries several releases costs a site the same as
-one that carries a single release. A release that a person is waiting to see
-live is the exception; propagate it straight away.
+**Merge on green, per family.** `MERGE_ON_GREEN` in `tools/propagate.mjs`
+holds one entry per family, the template the site was created from
+(inventory-app#3098). Every family merges on green today. Set a family's entry
+to `false`, through a pull request here and a new tag, to have its
+propagation pull requests reviewed by a person instead.
+
+### Step 3, as a workflow
+
+`.github/workflows/propagate.yml` runs `tools/propagate.mjs` (inventory-app
+M20 Story 4):
+
+- **After a release.** data-packages' `release.yml` calls it with every
+  version it has just published; the release workflow of viewer-core,
+  viewer-layout and viewer-i18n calls it with the version it has just
+  published. The tool waits up to 15 minutes for npm to serve each version.
+- **By hand.** "Run workflow" on **Propagate** in this repository, with
+  `expect` (space-separated `<package>@<version>`), optionally `repo` (only
+  these targets) and `dry_run`.
+
+Its token comes from the **propagation GitHub App**, installed on the
+websites and the six templates with *Contents* and *Pull requests* write.
+Its id and private key are the organisation secrets `PROPAGATION_APP_ID` and
+`PROPAGATION_APP_KEY`, available to viewer-workflows, data-packages,
+viewer-core, viewer-layout and viewer-i18n; callers pass them with
+`secrets: inherit`. Pull requests opened and merged with an App token start
+the sites' own CI and deploy, which pull requests made with a workflow token
+would not. The commits carry the App's bot identity. Without the secrets, the
+workflow prints a notice and propagates nothing.
+
+A site reported `pending` still has an earlier propagation pull request open
+(red CI, or waiting for review). Merge or close it, then "Run workflow" with
+`repo` set to that site.
+
+**Release in batches.** Every release now propagates by itself, and every
+propagation can open a pull request, a CI run and a deploy on each of the 85
+sites. One data-packages pull request carries every changed data package, so
+its release propagates once. For the shared packages, merge the changes that
+belong together and release once, rather than releasing after each pull
+request.
 
 ### Step 3, with the tool
 
@@ -308,9 +343,9 @@ is visible; pass such a site explicitly with `--repo`.
 The "template's owner" itself must be a property of the estate in both places,
 never of whoever is running the check. `package-ci.yml` gets it for free from
 `github.repository_owner` — the repository the workflow is already running
-in. `tools/propagate.mjs` runs on an operator's machine, which has no
+in. Run by hand, `tools/propagate.mjs` runs on an operator's machine, which has no
 equivalent built in, so it reads it from the `origin` remote of its own
-checkout instead (or `--owner`, explicitly) — see `resolveOwner()` and the
+checkout instead (or `--owner`, explicitly; `propagate.yml` passes it) — see `resolveOwner()` and the
 "Step 3, with the tool" note above. Discovering zero sites is a hard error in
 the tool for exactly this reason: a wrong owner must fail loudly, not report
 an empty propagation as a success.

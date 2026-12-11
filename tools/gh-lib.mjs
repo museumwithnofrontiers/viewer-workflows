@@ -69,6 +69,9 @@ export function ensureGhAuth() {
   try {
     gh(['auth', 'status'])
   } catch (error) {
+    // A GitHub App installation token (the propagation workflow's) belongs to
+    // no user, and `gh auth status` may refuse it. It reads its own installation.
+    if (process.env.GH_TOKEN && isInstallationToken()) return setupGit()
     throw new Error(
       'gh is not authenticated (`gh auth status` failed).\n' +
       '  · On the operator\'s own machine: run `gh auth login`.\n' +
@@ -79,6 +82,10 @@ export function ensureGhAuth() {
       String(error.stderr || error.message)
     )
   }
+  setupGit()
+}
+
+function setupGit() {
   try {
     gh(['auth', 'setup-git'])
   } catch (error) {
@@ -86,7 +93,20 @@ export function ensureGhAuth() {
   }
 }
 
+/** Whether `gh` holds a GitHub App installation token: only such a token reads its installation's repositories. */
+function isInstallationToken() {
+  try {
+    gh(['api', 'installation/repositories?per_page=1', '--silent'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    return true
+  } catch {
+    return false
+  }
+}
+
 // ── Git commit identity ─────────────────────────────────────────────────
+
+/** The variables that, all four set, give every commit its identity. */
+export const GIT_IDENTITY_ENV = Object.freeze(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'])
 
 /** Whether `git config` already resolves both `user.name` and `user.email` — a real
  * developer machine, or a container someone configured ahead of time. Config only:
@@ -133,8 +153,7 @@ export function hasLocalGitIdentity(cwd = tmpdir()) {
  * same opaque error again later.
  */
 export function resolveGitIdentity(user, env, hasLocalIdentity) {
-  const hasEnvIdentity = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']
-    .every((key) => env[key])
+  const hasEnvIdentity = GIT_IDENTITY_ENV.every((key) => env[key])
   if (hasEnvIdentity || hasLocalIdentity) return null
 
   if (!user?.login || !user?.id) {
