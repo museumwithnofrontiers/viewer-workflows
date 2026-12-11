@@ -365,8 +365,8 @@ test('parseTarget: refuses a directory that climbs out of the clone, or a malfor
   }
 })
 
-test('PINNED_TARGETS holds the global search pin, and every entry parses', () => {
-  assert.ok(PINNED_TARGETS.includes('museumwithnofrontiers/inventory-app:scripts/search'))
+test('PINNED_TARGETS no longer holds the global search pin, and every entry parses', () => {
+  assert.ok(!PINNED_TARGETS.includes('museumwithnofrontiers/inventory-app:scripts/search'))
   for (const spec of PINNED_TARGETS) assert.equal(parseTarget(spec).exact, true)
 })
 

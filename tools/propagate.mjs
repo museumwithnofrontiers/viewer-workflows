@@ -30,7 +30,7 @@
  *                              instead (see PINNED_TARGETS): a directory whose
  *                              package.json holds an exact version.
  *   (no --repo)                Every discovered site, then every PINNED_TARGETS
- *                              entry (the global search's pin in inventory-app),
+ *                              entry (none today),
  *                              then every template new sites are created from
  *                              (templateTargets, package.json ranges only).
  *   --owner <login-or-org>     The account whose repositories discovery
@@ -92,13 +92,12 @@ const discoverSites = (owner) => discoverWebsites(owner).map((site) => site.repo
 /**
  * Pins that are not a website's but follow the same publish: a directory of
  * another repository whose package.json holds an EXACT version of a
- * SCOPE package. The global search's loader (inventory-app M15, ADR 005)
- * pins @museumwnf/search-data in inventory-app's scripts/search, and merging
- * the pull request this opens loads that version into the search index.
- * Propagated on every run that discovers the sites; with --repo, name one as
- * `<owner/name>:<dir>`.
+ * SCOPE package. Propagated on every run that discovers the sites; with
+ * --repo, name one as `<owner/name>:<dir>`. None today: the global search's
+ * data no longer comes from npm (inventory-app ADR 008), so inventory-app's
+ * scripts/search pins nothing.
  */
-export const PINNED_TARGETS = ['museumwithnofrontiers/inventory-app:scripts/search']
+export const PINNED_TARGETS = []
 
 /**
  * The template repositories new sites are created from. A template carries no
