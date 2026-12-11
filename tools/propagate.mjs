@@ -9,8 +9,13 @@
  * release flow where a human decides *when* a new version reaches sites, not
  * a mechanical version bump — see MAINTENANCE.md's rule 3. So the
  * @museumwnf scope is deliberately excluded from each site's dependabot.yml
- * and propagated here instead, using the operator's own credentials, which
- * are already on their machine and are never written anywhere.
+ * and propagated here instead.
+ *
+ * It runs in the workflow `.github/workflows/propagate.yml` (inventory-app
+ * M20 Story 4): on "Run workflow", and after every release of data-packages
+ * or a shared package, with the token of the propagation GitHub App and that
+ * App's bot as the commit identity. An operator can still run it from their
+ * own machine with their own `gh` login, as below.
  *
  * Usage:
  *   node tools/propagate.mjs --expect viewer-core@1.0.0 [--expect viewer-layout@1.0.0]
@@ -43,7 +48,11 @@
  *                              every site is named with --repo.
  *   --dry-run                  Resolve and report; touch nothing.
  *   --no-merge                 Open the pull requests but do not enable
- *                              auto-merge.
+ *                              auto-merge, whatever MERGE_ON_GREEN says.
+ *   --wait <seconds>           Wait up to this long for the registry to serve
+ *                              every --expect version before refusing (default
+ *                              0). The workflow uses it right after a publish,
+ *                              when npm may lag behind the release run.
  *
  * Requires: `gh` authenticated as the operator. Package versions are read
  * from the public npmjs registry, which needs no credential of its own. This
@@ -70,6 +79,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
+  GIT_IDENTITY_ENV,
   SCOPE,
   SITE_TEMPLATES,
   discoverWebsites,
@@ -87,7 +97,57 @@ export { buildSiteList, scaffoldedOnly } from './gh-lib.mjs'
 
 const BRANCH = 'chore/propagate-platform-packages'
 
-const discoverSites = (owner) => discoverWebsites(owner).map((site) => site.repo)
+/**
+ * Whether a family's propagation pull requests merge themselves once their
+ * checks pass (auto-merge), or wait for a person to review them. A family is
+ * the template a site was created from; a template's own pull request belongs
+ * to its own family. Decided per family (inventory-app#3098): every family
+ * merges on green. Set one to false to have its pull requests reviewed.
+ *
+ * Merging on green is safe because the package repository's CI already built
+ * that exact tarball against every site (MAINTENANCE.md, "The flow").
+ */
+export const MERGE_ON_GREEN = Object.freeze({
+  'website-template': true,
+  'gallery-template': true,
+  'exhibition-template': true,
+  'minisite-template': true,
+  'baroqueart-minisite-template': true,
+  'sharinghistory-minisite-template': true,
+})
+
+/**
+ * Whether a target of `family` gets auto-merge. `--no-merge` turns it off for
+ * every target. A target whose family is unknown (a pin, a site created by
+ * fork and named with --repo) merges on green, as before families existed.
+ */
+export function mergesOnGreen(family, merge = true, policy = MERGE_ON_GREEN) {
+  if (!merge) return false
+  return family && Object.hasOwn(policy, family) ? policy[family] : true
+}
+
+/**
+ * The family of `repo`: its own name when it is one of the site templates,
+ * else the template it was created from (`templateFullName`, its
+ * template_repository), else null.
+ */
+export function familyOf(repo, templateFullName = '') {
+  const name = repo.split('/')[1]
+  if (SITE_TEMPLATES.includes(name)) return name
+  const template = templateFullName.split('/')[1] ?? ''
+  return SITE_TEMPLATES.includes(template) ? template : null
+}
+
+/** The family of a target named with --repo, read from GitHub (a pin has none). */
+function lookUpFamily(spec) {
+  const { repo, exact } = parseTarget(spec)
+  if (exact) return null
+  try {
+    return familyOf(repo, gh(['api', `repos/${repo}`, '--jq', '.template_repository.full_name // ""']))
+  } catch {
+    return familyOf(repo)
+  }
+}
 
 /**
  * Pins that are not a website's but follow the same publish: a directory of
@@ -161,6 +221,7 @@ export function parseArgs(argv) {
   let owner = null
   let dryRun = false
   let merge = true
+  let waitSeconds = 0
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--expect') expect.push(argv[++i])
@@ -168,6 +229,11 @@ export function parseArgs(argv) {
     else if (arg === '--owner') owner = argv[++i]
     else if (arg === '--dry-run') dryRun = true
     else if (arg === '--no-merge') merge = false
+    else if (arg === '--wait') {
+      const value = argv[++i]
+      if (!/^\d+$/.test(value ?? '')) throw new Error(`--wait takes a number of seconds, got "${value ?? ''}"`)
+      waitSeconds = Number(value)
+    }
     else throw new Error(`Unknown argument: ${arg}`)
   }
   if (!expect.length) {
@@ -177,7 +243,7 @@ export function parseArgs(argv) {
       'silently propagating nothing.'
     )
   }
-  return { expect, repos, owner, dryRun, merge }
+  return { expect, repos, owner, dryRun, merge, waitSeconds }
 }
 
 // ── Preconditions ──────────────────────────────────────────────────────────
@@ -194,28 +260,46 @@ export function expandPackageName(name, scope = SCOPE) {
  * need no credential to read. A failure here is almost always the same thing,
  * and the message says so: the publish workflow has not finished yet.
  */
-function verifyPublished(expect) {
+function verifyOne(spec) {
+  const at = spec.lastIndexOf('@')
+  if (at <= 0) throw new Error(`--expect must be <package>@<version>, got "${spec}"`)
+  const name = spec.slice(0, at)
+  const version = spec.slice(at + 1)
+  const full = expandPackageName(name)
+  let published
+  try {
+    published = run('npm', ['view', `${full}@${version}`, 'version'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch {
+    throw new Error(
+      `${full}@${version} is not on the registry.\n` +
+      '  · If you have just merged the release PR, the publish workflow may still be running —\n' +
+      '    it is triggered by publishing the GitHub Release, not by the merge.\n' +
+      '  · Otherwise double-check the package name and version.'
+    )
+  }
+  if (published !== version) {
+    throw new Error(`${full}: registry served ${published}, expected ${version}`)
+  }
+  console.log(`  verified ${full}@${version}`)
+}
+
+/**
+ * Every expected version, polled for up to `waitSeconds` (npm can lag a few
+ * minutes behind the publish), then refused with the reason.
+ */
+async function verifyPublished(expect, waitSeconds = 0) {
+  const deadline = Date.now() + waitSeconds * 1000
   for (const spec of expect) {
-    const at = spec.lastIndexOf('@')
-    if (at <= 0) throw new Error(`--expect must be <package>@<version>, got "${spec}"`)
-    const name = spec.slice(0, at)
-    const version = spec.slice(at + 1)
-    const full = expandPackageName(name)
-    let published
-    try {
-      published = run('npm', ['view', `${full}@${version}`, 'version'])
-    } catch {
-      throw new Error(
-        `${full}@${version} is not on the registry.\n` +
-        '  · If you have just merged the release PR, the publish workflow may still be running —\n' +
-        '    it is triggered by publishing the GitHub Release, not by the merge.\n' +
-        '  · Otherwise double-check the package name and version.'
-      )
+    for (;;) {
+      try {
+        verifyOne(spec)
+        break
+      } catch (error) {
+        if (Date.now() >= deadline) throw error
+        console.log(`  ${spec} is not on the registry yet; checking again in 20 s`)
+        await new Promise((resolve) => setTimeout(resolve, 20_000))
+      }
     }
-    if (published !== version) {
-      throw new Error(`${full}: registry served ${published}, expected ${version}`)
-    }
-    console.log(`  verified ${full}@${version}`)
   }
 }
 
@@ -355,7 +439,7 @@ function propagateTo(target, { dryRun, merge, identityArgs }) {
     const url = gh(['pr', 'create', '--repo', repo, '--head', branch, '--fill'], { cwd: work })
     if (merge) gh(['pr', 'merge', url, '--repo', repo, '--auto', '--squash'], { cwd: work })
 
-    return { repo: name, status: dryRun ? 'would-update' : 'opened', detail: url }
+    return { repo: name, status: dryRun ? 'would-update' : 'opened', detail: merge ? url : `${url} (waits for review)` }
   } catch (error) {
     // One site failing must not stop the rest; the summary reports it.
     const message = String(error.stderr || error.message).split('\n').slice(0, 3).join(' ')
@@ -374,7 +458,7 @@ function propagateTo(target, { dryRun, merge, identityArgs }) {
 // which talks to `gh` and the registry from its very first line.
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
-  const { expect, repos, owner, dryRun, merge } = parseArgs(process.argv.slice(2))
+  const { expect, repos, owner, dryRun, merge, waitSeconds } = parseArgs(process.argv.slice(2))
 
   console.log('Checking gh authentication')
   ensureGhAuth()
@@ -382,20 +466,30 @@ if (isMain) {
   // Fetched once and reused for deriving a git commit identity (login + id) — see
   // resolveGitIdentity(). Site discovery does NOT use this: see resolveOwner(), which
   // deliberately never derives the estate's owner from whoever is authenticated.
-  const user = JSON.parse(gh(['api', 'user']))
+  // Not fetched when the environment names the identity: a GitHub App's
+  // installation token (the workflow's) cannot read `user` at all.
+  const user = GIT_IDENTITY_ENV.every((key) => process.env[key]) ? null : JSON.parse(gh(['api', 'user']))
   const identityArgs = establishGitIdentity(user)
 
   console.log('Verifying the registry serves the expected versions')
-  verifyPublished(expect)
+  await verifyPublished(expect, waitSeconds)
 
   const estate = repos.length ? null : resolveOwner(owner)
-  const sites = repos.length ? repos : [...discoverSites(estate), ...PINNED_TARGETS, ...templateTargets(estate)]
-  console.log(`\n${sites.length} website(s):`)
-  for (const site of sites) console.log(`  ${site}`)
+  const targets = repos.length
+    ? repos.map((spec) => ({ spec, family: lookUpFamily(spec) }))
+    : [
+        ...discoverWebsites(estate).map((site) => ({ spec: site.repo, family: site.template })),
+        ...PINNED_TARGETS.map((spec) => ({ spec, family: null })),
+        ...templateTargets(estate).map((spec) => ({ spec, family: familyOf(spec) })),
+      ]
+  console.log(`\n${targets.length} website(s):`)
+  for (const target of targets) {
+    console.log(`  ${target.spec}  ${target.family ?? '-'}${mergesOnGreen(target.family, merge) ? '' : ', waits for review'}`)
+  }
 
   console.log(`\nPropagating${dryRun ? ' (dry run)' : ''}`)
-  const results = sites.map((site) => {
-    const result = propagateTo(site, { dryRun, merge, identityArgs })
+  const results = targets.map((target) => {
+    const result = propagateTo(target.spec, { dryRun, merge: mergesOnGreen(target.family, merge), identityArgs })
     console.log(`  ${result.status.padEnd(12)} ${result.repo}  ${result.detail}`)
     return result
   })

@@ -11,13 +11,14 @@ Reusable GitHub Actions workflows for the MWNF Website Platform. Reference them 
 | `dependabot-automerge.yml` | all repos | Auto-merge Dependabot minor/patch bumps of the reusable workflows and dev-dependency patches; majors wait for a human. The `@museumwnf` platform packages are not covered — their rollout is propagated by the operator instead; see [MAINTENANCE.md](MAINTENANCE.md) | — output: `enabled` (a website passes it to `website-text-deploy.yml`) | "Allow auto-merge" enabled |
 | `audit-scheduled.yml` | all repos | Scheduled `npm audit`; opens or updates the issue "npm audit findings"; skips with a notice instead of failing when the repo has no lockfile yet (before its first pull request) | — | — |
 | `package-ci.yml` | package repos | PR checks: unit tests, `npm pack`, downstream build matrix over every website, using the PR's tarball. If the PR renames `package.json`'s `name`, the tarball is additionally alias-installed under the pre-rename name in every downstream build, so sites still importing the old name are actually tested against this PR's code instead of silently passing against the last published version | — | — (websites are discovered from their link to one of the six site templates) |
-| `package-release.yml` | package repos | `npm publish` to npmjs via trusted publishing, version taken from the release tag | `publish_mode` (`direct` \| `staged`, default `direct`) | A trusted publisher configured on npmjs.com for this repo + the *calling* workflow's filename (no secret) — see [Publishing to npmjs](#publishing-to-npmjs) |
+| `package-release.yml` | package repos | `npm publish` to npmjs via trusted publishing, version taken from the release tag | `publish_mode` (`direct` \| `staged`, default `direct`), `tag` (default: the release event's tag; a caller started by "Run workflow" passes the tag it created) — outputs: `package`, `version` | A trusted publisher configured on npmjs.com for this repo + the *calling* workflow's filename (no secret) — see [Publishing to npmjs](#publishing-to-npmjs) |
+| `propagate.yml` | this repo, and the release workflows of data-packages and the package repos | Step 3 of [the release flow](MAINTENANCE.md#the-flow): runs `tools/propagate.mjs` with the propagation GitHub App's token; each family's pull requests merge on green or wait for review (`MERGE_ON_GREEN`). "Run workflow" here, or `workflow_call` after a publish | `expect` (space-separated `<package>@<version>`), `tools_ref` (call: the tag the caller pins); dispatch also `repo`, `dry_run` | Organisation secrets `PROPAGATION_APP_ID`, `PROPAGATION_APP_KEY` available to the caller, passed with `secrets: inherit` |
 
 ## Operator tools
 
-Three scripts under `tools/`, run by an operator from their own machine (never in CI), sharing
+Three scripts under `tools/`, run by an operator from their own machine, sharing
 the `gh`/git plumbing and the website discovery in `tools/gh-lib.mjs`. Full usage and the container invocation for
-each: [MAINTENANCE.md](MAINTENANCE.md).
+each: [MAINTENANCE.md](MAINTENANCE.md). `propagate.mjs` also runs in CI, in `propagate.yml`.
 
 | Tool | Does |
 |---|---|
@@ -199,6 +200,34 @@ jobs:
   release:
     uses: museumwithnofrontiers/viewer-workflows/.github/workflows/package-release.yml@vX.Y.Z
 ```
+
+The package repositories also release from the Actions tab and propagate once
+published (inventory-app M20 Story 5). Their `release.yml` adds a
+`workflow_dispatch` trigger with a `version` input. A first job checks that
+version against `package.json` and `CHANGELOG.md` and creates the tag and the
+GitHub Release with the workflow token, which starts no second run. Then
+`package-release.yml` publishes that tag, and `propagate.yml` opens the
+website pull requests:
+
+```yaml
+jobs:
+  tag:          # on workflow_dispatch only: creates vX.Y.Z and its Release
+  publish:
+    needs: tag
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    uses: museumwithnofrontiers/viewer-workflows/.github/workflows/package-release.yml@vX.Y.Z
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+  propagate:
+    needs: publish
+    uses: museumwithnofrontiers/viewer-workflows/.github/workflows/propagate.yml@vX.Y.Z
+    with:
+      expect: ${{ needs.publish.outputs.package }}@${{ needs.publish.outputs.version }}
+      tools_ref: vX.Y.Z
+    secrets: inherit
+```
+
+The trusted publisher stays `release.yml`: the publish still runs in it.
 
 ## Versioning
 
